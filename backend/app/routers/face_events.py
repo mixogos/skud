@@ -53,6 +53,7 @@ class FaceEventOut(BaseModel):
     access: str | None
     access_reason: str
     description: str | None = None
+    objects: dict = {}
     looks_like_confidence: float | None = None
     search_score: float | None = None
 

@@ -14,7 +14,12 @@ def _vec(seed=1):
     return v / np.linalg.norm(v)
 
 
-def make_event(description=None, embedding_vec=None, created=None):
+FAKE_JPEG = b"\xff\xd8\xff\xe0FAKEJPEGDATA\xff\xd9"
+from pathlib import Path
+GROUP_PHOTO = Path(__file__).parent / "data" / "t1.jpg"  # шесть человек
+
+
+def make_event(description=None, embedding_vec=None, created=None, frame=FAKE_JPEG):
     """Создаёт событие лица с сохранённым полным кадром. Камеры/группы нет (FK = None)."""
     with SessionLocal() as db:
         e = models.FaceEvent(
@@ -28,7 +33,7 @@ def make_event(description=None, embedding_vec=None, created=None):
         db.commit()
         db.refresh(e)
         eid = e.id
-    storage.save_event_file(eid, "full", b"\xff\xd8\xff\xe0FAKEJPEGDATA\xff\xd9")
+    storage.save_event_file(eid, "full", frame)
     return eid
 
 
@@ -38,6 +43,7 @@ def enable_neuro(embed_model=""):
         update_settings(db, {
             "neuro_enabled": True, "neuro_base_url": "http://localhost:11434/v1",
             "neuro_model": "test-vlm", "neuro_api_key": "secret-key", "neuro_embed_model": embed_model,
+            "neuro_annotate_events": True,
         })
         db.commit()
 
@@ -64,14 +70,35 @@ def test_neuro_status_and_key_masking(client, admin):
 
 
 # --- Аннотирование ---
-def test_annotate_requires_config(client, admin):
-    eid = make_event()
-    assert client.post(f"/neuro/events/{eid}/annotate/", headers=admin).status_code == 409
+def test_annotate_structured_without_vlm(client, admin):
+    # YOLO есть (модель в tests/data/models), VLM не настроена → структурное описание из фактов.
+    import app.recognition.model_store as ms
+    if not ms.objects_present():
+        import pytest
+        pytest.skip("нет модели детекции объектов")
+    eid = make_event()  # фейковый кадр → объектов нет
+    r = client.post(f"/neuro/events/{eid}/annotate/", headers=admin)
+    assert r.status_code == 200 and r.json()["description"].startswith("Объекты в кадре")
+
+
+def test_annotate_detects_objects(client, admin):
+    import app.recognition.model_store as ms
+    if not ms.objects_present():
+        import pytest
+        pytest.skip("нет модели детекции объектов")
+    eid = make_event(frame=GROUP_PHOTO.read_bytes())  # шесть человек на кадре
+    r = client.post(f"/neuro/events/{eid}/annotate/", headers=admin)
+    assert r.status_code == 200
+    objs = r.json()["objects"]
+    assert objs.get("человек", 0) >= 4  # детектор видит людей
+    assert "человек" in r.json()["description"]
+    got = client.get(f"/events/faces/{eid}/", headers=admin).json()
+    assert got["objects"].get("человек", 0) >= 4
 
 
 def test_annotate_event(client, admin, monkeypatch):
     enable_neuro()
-    monkeypatch.setattr(neuro, "describe_image", lambda s, jpeg, prompt=None: "Действие: человек у двери\nЛюдей в кадре: 1")
+    monkeypatch.setattr(neuro, "describe_image", lambda s, jpeg, prompt=None, facts=None: "Действие: человек у двери\nЛюдей в кадре: 1")
     eid = make_event()
     r = client.post(f"/neuro/events/{eid}/annotate/", headers=admin)
     assert r.status_code == 200 and "человек у двери" in r.json()["description"]

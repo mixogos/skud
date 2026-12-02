@@ -10,7 +10,7 @@ export interface FaceEvent {
   detection_score: number; quality: number; matched: boolean; matched_card_id: number | null; matched_card_name: string | null;
   matched_face_id: number | null; confidence: number | null; matched_lists: number[]; acknowledged: boolean;
   acknowledged_date: string | null; acknowledged_reaction: string; episode_id: number | null; looks_like_confidence?: number | null;
-  description?: string | null; search_score?: number | null;
+  description?: string | null; objects?: Record<string, number>; search_score?: number | null;
   access: "granted" | "denied" | null; access_reason: string; camera_id: number | null; liveness: number | null;
   features: { age?: number; age_group?: string; gender?: { name: "male" | "female"; confidence: number }; medmask?: { name: "none" | "correct"; confidence: number } };
 }
@@ -52,6 +52,11 @@ export function EventTile({ event, onOpen, fresh }: { event: FaceEvent; onOpen: 
         </div>
         <ListChips ids={event.matched_lists} />
         {event.description && <div className="small muted ellipsis" title={event.description}>🧠 {event.description.split("\n").map((l) => l.replace(/^\s*Действие:\s*/i, "")).find((l) => l.trim()) ?? event.description}</div>}
+        {event.objects && Object.keys(event.objects).length > 0 && (
+          <div className="row small muted" style={{ gap: 4, flexWrap: "wrap" }} title="Объекты на кадре (YOLO)">
+            {Object.entries(event.objects).slice(0, 6).map(([name, n]) => <span key={name} className="badge">{name}{n > 1 ? ` ×${n}` : ""}</span>)}
+          </div>
+        )}
         <div className="spread small muted"><span className="mono">{fmtSmart(event.created_date)}</span><span>{featuresText(event)}</span></div>
         <div className="spread small muted">
           <span className="ellipsis">{event.camera_group_id ? groupById.get(event.camera_group_id)?.name ?? "" : ""}</span>

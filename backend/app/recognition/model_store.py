@@ -66,8 +66,30 @@ PEOPLE_SOURCES = {
 }
 
 
+# Детекция объектов (YOLOv8n, набор COCO, 80 классов) — для структурной аннотации кадров.
+OBJECTS_FILE = "yolov8n_coco.onnx"
+OBJECTS_SOURCES = {
+    OBJECTS_FILE: (
+        "https://huggingface.co/cabelo/yolov8/resolve/main/yolov8n.onnx",
+        "c03e8dc50385b49f150a8de1b3fa6f3f8a0ba0ce2a458a353179c084f8012f35",
+    ),
+}
+
+
 def models_dir() -> Path:
     return config.MODELS_DIR
+
+
+def objects_present() -> bool:
+    return (models_dir() / OBJECTS_FILE).is_file()
+
+
+def download_objects(progress=print) -> None:
+    """Скачивает модель детекции объектов (COCO) и сверяет контрольную сумму."""
+    models_dir().mkdir(parents=True, exist_ok=True)
+    for name, (url, sha256) in OBJECTS_SOURCES.items():
+        _fetch_verified(name, url, sha256, progress)
+    progress("Модель детекции объектов на месте.")
 
 
 def detector_path() -> Path:

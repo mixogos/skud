@@ -44,6 +44,7 @@ def main() -> int:
         model_store.download_liveness()
         model_store.download_attributes()
         model_store.download_people()
+        model_store.download_objects()
         return 0
 
     init_db()

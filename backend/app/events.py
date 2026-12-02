@@ -200,6 +200,7 @@ def event_dict(event: models.FaceEvent, card_names: dict[int, str]) -> dict:
         "access": event.access,
         "access_reason": event.access_reason or "",
         "description": event.description,
+        "objects": event.objects or {},
     }
 
 
@@ -240,10 +241,10 @@ def publish_event(db: DbSession, event: models.FaceEvent, created: bool) -> None
     broadcaster.publish("face_event_created" if created else "face_event_updated", data)
     if created:
         webhooks.dispatch(db, "face_event_created", data)
-        # Нейроописание кадра — в фоне (если включено); описание придёт обновлением события.
+        # Описание события — в фоне (если включено): факты YOLO и/или проза языковой модели.
         if event.description is None:
             settings = get_settings(db)
-            if settings.neuro_annotate_events and neuro.available(settings):
+            if settings.neuro_annotate_events and neuro.annotation_available(settings):
                 neuro.annotator.enqueue(event.id)
     if event.episode_id:
         episode = db.get(models.HumanEpisode, event.episode_id)

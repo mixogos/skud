@@ -34,7 +34,9 @@ def client():
         # Удержание человека и отсев картин по живости меняют число событий — в тестах,
         # которые считают события по фото, выключаем их; свои тесты включают явно.
         from app.settings_store import update_settings
-        update_settings(db, {"dedup_window": 0, "unmatched_liveness_filter": False})
+        # Авто-аннотирование событий (YOLO/нейромодель) замедляет тесты и меняет их тайминг —
+        # выключаем; свои тесты нейромодулей включают его явно.
+        update_settings(db, {"dedup_window": 0, "unmatched_liveness_filter": False, "neuro_annotate_events": False})
         db.commit()
     with TestClient(app) as c:
         yield c

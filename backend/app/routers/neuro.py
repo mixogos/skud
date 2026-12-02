@@ -23,6 +23,7 @@ class NeuroStatus(BaseModel):
     configured: bool
     annotate_events: bool
     embeddings: bool
+    objects: bool
     model: str
 
 
@@ -48,12 +49,14 @@ def _naive(value: datetime) -> datetime:
 
 @router.get("/status/", response_model=NeuroStatus)
 def status_(db: DbSession = Depends(get_db), _: models.User = Depends(require("faceevent:view"))):
+    from ..recognition import model_store
     s = get_settings(db)
     return NeuroStatus(
         enabled=s.neuro_enabled,
         configured=neuro.available(s),
         annotate_events=s.neuro_annotate_events,
         embeddings=neuro.embeddings_available(s),
+        objects=model_store.objects_present(),
         model=s.neuro_model,
     )
 
@@ -70,27 +73,33 @@ def annotate_event(
     if event is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Событие не найдено")
     settings = get_settings(db)
-    if not neuro.available(settings):
-        raise HTTPException(status.HTTP_409_CONFLICT, "Нейромодель не настроена")
+    if not neuro.annotation_available(settings):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Ни детектор объектов, ни языковая модель не настроены")
     path = storage.event_file(event_id, "full")
     if path is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Кадр события не найден")
-    try:
-        text = neuro.describe_image(settings, path.read_bytes())
-    except neuro.NeuroError as exc:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc))
-    event.description = text
-    # Эмбеддинг описания — чтобы событие попадало и в семантический нейропоиск.
-    if neuro.embeddings_available(settings) and text:
-        import numpy as np
+    jpeg = path.read_bytes()
+    facts = neuro.detect_objects(jpeg)
+    if neuro.available(settings):
         try:
-            event.description_embedding = np.asarray(neuro.embed(settings, [text])[0], dtype=np.float32).tobytes()
-        except neuro.NeuroError:
-            pass
+            text = neuro.describe_image(settings, jpeg, facts=facts)
+        except neuro.NeuroError as exc:
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc))
+        # Эмбеддинг описания — чтобы событие попадало и в семантический нейропоиск.
+        if neuro.embeddings_available(settings) and text:
+            import numpy as np
+            try:
+                event.description_embedding = np.asarray(neuro.embed(settings, [text])[0], dtype=np.float32).tobytes()
+            except neuro.NeuroError:
+                pass
+    else:
+        text = neuro.structured_text(facts)
+    event.description = text
+    event.objects = facts or None
     audit.log(db, request, actor, "annotate", "faceevent", event.id)
     db.commit()
     events.publish_event(db, event, created=False)
-    return {"id": event.id, "description": text}
+    return {"id": event.id, "description": text, "objects": facts}
 
 
 def _build_report(db: DbSession, period_start: datetime, period_end: datetime, groups: list[int] | None) -> tuple[str, int]:

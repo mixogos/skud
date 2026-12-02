@@ -40,6 +40,25 @@ def available(settings: RuntimeSettings) -> bool:
     return bool(settings.neuro_enabled and settings.neuro_base_url and settings.neuro_model)
 
 
+def annotation_available(settings: RuntimeSettings) -> bool:
+    """Можно ли вообще описывать события: есть языковая модель или детектор объектов (YOLO)."""
+    from .recognition import model_store
+    return available(settings) or model_store.objects_present()
+
+
+def facts_line(facts: dict | None) -> str:
+    """Факты детекции в строку: «человек ×6, стул ×5»."""
+    if not facts:
+        return ""
+    return ", ".join(f"{name} ×{count}" for name, count in facts.items())
+
+
+def structured_text(facts: dict | None) -> str:
+    """Структурное описание из одних фактов детекции (когда языковой модели нет)."""
+    line = facts_line(facts)
+    return f"Объекты в кадре: {line}." if line else "Объекты в кадре не распознаны."
+
+
 def embeddings_available(settings: RuntimeSettings) -> bool:
     return bool(available(settings) and settings.neuro_embed_model)
 
@@ -77,8 +96,18 @@ def _content(data: dict) -> str:
         raise NeuroError("В ответе модели нет текста")
 
 
-def describe_image(settings: RuntimeSettings, jpeg: bytes, prompt: str | None = None) -> str:
-    """Описание кадра языковой моделью по картинке (vision)."""
+def describe_image(settings: RuntimeSettings, jpeg: bytes, prompt: str | None = None, facts: dict | None = None) -> str:
+    """Описание кадра языковой моделью по картинке (vision).
+
+    Если переданы `facts` (объекты, найденные YOLO), они даются модели как опора —
+    чтобы описание держалось фактов, а не выдумывало.
+    """
+    text_prompt = prompt or settings.neuro_prompt or DEFAULT_PROMPT
+    if facts:
+        text_prompt = (
+            f"Детектор объектов нашёл на кадре: {facts_line(facts)}. "
+            "Опирайся на эти факты и не добавляй объектов, которых нет.\n\n" + text_prompt
+        )
     data_url = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()
     payload = {
         "model": settings.neuro_model,
@@ -88,7 +117,7 @@ def describe_image(settings: RuntimeSettings, jpeg: bytes, prompt: str | None = 
             {
                 "role": "user",
                 "content": [
-                    {"type": "text", "text": prompt or settings.neuro_prompt or DEFAULT_PROMPT},
+                    {"type": "text", "text": text_prompt},
                     {"type": "image_url", "image_url": {"url": data_url}},
                 ],
             }
@@ -176,11 +205,21 @@ class Annotator:
         jpeg = path.read_bytes()
         with SessionLocal() as db:
             settings = get_settings(db)
-            if not available(settings):
-                return
-        text = describe_image(settings, jpeg)
+        if not annotation_available(settings):
+            return
+        facts = detect_objects(jpeg)
+        # Проза языковой модели (с опорой на факты); при сбое/таймауте — структурный текст,
+        # чтобы факты YOLO всё равно сохранились.
+        text = None
+        if available(settings):
+            try:
+                text = describe_image(settings, jpeg, facts=facts)
+            except NeuroError as exc:
+                log.warning("Языковая модель не ответила по событию %s: %s — оставляю факты детекции", event_id, exc)
+        if not text:
+            text = structured_text(facts)
         vector = None
-        if embeddings_available(settings) and text:
+        if available(settings) and embeddings_available(settings) and text:
             try:
                 import numpy as np
 
@@ -192,10 +231,27 @@ class Annotator:
             if event is None:
                 return
             event.description = text
+            event.objects = facts or None
             if vector is not None:
                 event.description_embedding = vector
             db.commit()
             events.publish_event(db, event, created=False)
+
+
+def detect_objects(jpeg: bytes) -> dict:
+    """Счётчики объектов на кадре по детектору YOLO (пусто, если модели нет)."""
+    from .recognition import objects as objdet
+
+    detector = objdet.get_objects()
+    if detector is None:
+        return {}
+    import cv2
+    import numpy as np
+
+    img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        return {}
+    return objdet.counts(detector.detect(img))
 
 
 annotator = Annotator()

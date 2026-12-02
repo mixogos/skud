@@ -285,6 +285,8 @@ class FaceEvent(Base):
     # Нейроописание кадра (языковая модель) и его эмбеддинг для семантического поиска.
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     description_embedding: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    # Объекты на кадре по детекции (YOLO): {название: количество}.
+    objects: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
 class NeuroReport(Base):

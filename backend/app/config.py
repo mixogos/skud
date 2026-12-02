@@ -49,8 +49,9 @@ STREAMS_ENABLED = os.environ.get("SKUD_STREAMS", "1") != "0"
 CAMERA_FILE_SOURCES = os.environ.get("SKUD_CAMERA_FILE_SOURCES", "0") == "1"
 
 # --- Нейромодули (языковая модель для описаний, отчётов, поиска) ---
-# Таймаут запроса к модели, секунд (vision/отчёты бывают медленными).
-NEURO_TIMEOUT = float(os.environ.get("SKUD_NEURO_TIMEOUT", "60"))
+# Таймаут запроса к модели, секунд. Велик намеренно: первый vision-запрос грузит
+# модель в память (холодный старт), да и на CPU генерация небыстрая.
+NEURO_TIMEOUT = float(os.environ.get("SKUD_NEURO_TIMEOUT", "180"))
 
 # --- Вебхуки ---
 WEBHOOK_TIMEOUT = float(os.environ.get("SKUD_WEBHOOK_TIMEOUT", "5"))
