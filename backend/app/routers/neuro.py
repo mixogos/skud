@@ -80,6 +80,13 @@ def annotate_event(
     except neuro.NeuroError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc))
     event.description = text
+    # Эмбеддинг описания — чтобы событие попадало и в семантический нейропоиск.
+    if neuro.embeddings_available(settings) and text:
+        import numpy as np
+        try:
+            event.description_embedding = np.asarray(neuro.embed(settings, [text])[0], dtype=np.float32).tobytes()
+        except neuro.NeuroError:
+            pass
     audit.log(db, request, actor, "annotate", "faceevent", event.id)
     db.commit()
     events.publish_event(db, event, created=False)
