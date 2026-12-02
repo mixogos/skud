@@ -48,6 +48,10 @@ STREAMS_ENABLED = os.environ.get("SKUD_STREAMS", "1") != "0"
 # Разрешить в качестве «камеры» видеофайл на сервере (проигрывается по кругу) — для проверки без камер.
 CAMERA_FILE_SOURCES = os.environ.get("SKUD_CAMERA_FILE_SOURCES", "0") == "1"
 
+# --- Нейромодули (языковая модель для описаний, отчётов, поиска) ---
+# Таймаут запроса к модели, секунд (vision/отчёты бывают медленными).
+NEURO_TIMEOUT = float(os.environ.get("SKUD_NEURO_TIMEOUT", "60"))
+
 # --- Вебхуки ---
 WEBHOOK_TIMEOUT = float(os.environ.get("SKUD_WEBHOOK_TIMEOUT", "5"))
 # Пауза перед повторной отправкой, секунд; с каждой попыткой удваивается.

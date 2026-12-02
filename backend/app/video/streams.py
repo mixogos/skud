@@ -134,6 +134,8 @@ class _Reader(threading.Thread):
 
 
 class CameraStream:
+    GRAY_REFRESH = 2.0  # как часто перепроверять «серые» рамки (вдруг человека внесли в картотеку), секунд
+
     def __init__(self, camera_id: int, url: str, group_id: int, settings: StreamSettings):
         self.camera_id, self.url, self.group_id, self.settings = camera_id, url, group_id, settings
         self.state, self.message = "CONNECTING", ""
@@ -145,6 +147,7 @@ class CameraStream:
         self._reader: "_Reader | None" = None  # поток-читатель кадров: онлайн берёт свежий кадр отсюда
         self._overlay: list[tuple[tuple[int, int, int, int], str]] = []  # (рамка лица, цвет) для онлайн-видео
         self._alerts: dict[int, str] = {}  # track_id → цвет рамки: green (из картотеки) / gray (нет в картотеке) / red (тревога)
+        self._alerts_time: dict[int, float] = {}  # track_id → когда последний раз определяли цвет (для перепроверки серых)
         self.analytics = CameraAnalytics(camera_id)
         self.people = PeopleWatcher(camera_id, group_id)
         self.security = SecurityWatcher(camera_id)
@@ -241,6 +244,11 @@ class CameraStream:
         self.analytics.new_session()
         self.people.new_session()
         self.security.new_session()
+        # Новое подключение (в т.ч. новый круг видеофайла) — номера треков начинаются заново,
+        # поэтому старую разметку цвета сбрасываем, иначе цвет «прилипнет» к переиспользованному id.
+        self._alerts.clear()
+        self._alerts_time.clear()
+        self._overlay = []
         interval = 1.0 / self.settings.process_fps
         started_wall, started = models.utcnow(), time.monotonic()
         seq, got = 0, False
@@ -282,12 +290,18 @@ class CameraStream:
 
         Зелёная — человек из картотеки (совпадение с карточкой) без тревоги.
         Серая — кого в картотеке нет. Красная — тревога (список-запрет, отказ в проходе).
-        Цвет определяется один раз на трек по лучшему кадру и кэшируется.
+        Зелёный/красный (решение по личности) кэшируются, серый периодически перепроверяется —
+        человека могли внести в картотеку уже после появления в кадре.
         """
         try:
             for track in live:
-                if track.id in self._alerts or track.best_face is None or track.best_quality < self.settings.min_quality:
+                if track.best_face is None or track.best_quality < self.settings.min_quality:
                     continue
+                cached = self._alerts.get(track.id)
+                if cached in ("green", "red"):
+                    continue  # личность уже определена — не пересчитываем
+                if cached == "gray" and time.monotonic() - self._alerts_time.get(track.id, 0.0) < self.GRAY_REFRESH:
+                    continue  # серый перепроверяем не чаще раза в GRAY_REFRESH секунд
                 if track.best_face.embedding is None:
                     engine.extract(track.best_frame, [track.best_face])
                 vector = np.asarray(track.best_face.embedding, dtype=np.float32)
@@ -301,6 +315,7 @@ class CameraStream:
                         alert = alert or decision == "denied"
                 # Красный — тревога; зелёный — из картотеки; серый — кого в картотеке нет.
                 self._alerts[track.id] = "red" if alert else ("green" if match is not None else "gray")
+                self._alerts_time[track.id] = time.monotonic()
         except Exception:
             log.exception("Сбой разметки лиц в онлайн-видео камеры %s", self.camera_id)
         self._overlay = [(tuple(int(v) for v in t.bbox), self._alerts.get(t.id, "gray"))
@@ -308,6 +323,7 @@ class CameraStream:
         alive_ids = {t.id for t in live}
         for track_id in [k for k in self._alerts if k not in alive_ids]:
             self._alerts.pop(track_id, None)
+            self._alerts_time.pop(track_id, None)
 
     def _register(self, engine: eng.FaceEngine, tracks: list[Track], started_wall: datetime) -> None:
         for track in tracks:

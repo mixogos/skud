@@ -138,6 +138,32 @@ function General() {
         </Field>
       </div>
       <div className="panel col">
+        <h2>Нейромодули (ИИ)</h2>
+        <Check label="Включить нейромодули: описания кадров, отчёты, поиск" checked={!!form.neuro_enabled} onChange={(v) => set({ neuro_enabled: v })} />
+        {form.neuro_enabled && (
+          <>
+            <Field label="Адрес модели (OpenAI-совместимый API)"
+              hint="Напр. http://localhost:11434/v1 для локальной Ollama (данные не уходят наружу) или https://api.openai.com/v1 для облака.">
+              <input className="input" value={form.neuro_base_url ?? ""} placeholder="http://localhost:11434/v1" onChange={(e) => set({ neuro_base_url: e.target.value })} />
+            </Field>
+            <Field label="Модель (vision/текст)" hint="Напр. qwen2.5vl, llava, minicpm-v или gpt-4o-mini. Должна понимать изображения.">
+              <input className="input" value={form.neuro_model ?? ""} placeholder="qwen2.5vl" onChange={(e) => set({ neuro_model: e.target.value })} />
+            </Field>
+            <Field label="Ключ API (если требуется)" hint="Для локальных моделей обычно не нужен. Хранится на сервере, наружу не отдаётся.">
+              <input className="input" type="password" value={form.neuro_api_key ?? ""} onChange={(e) => set({ neuro_api_key: e.target.value })} />
+            </Field>
+            <Field label="Модель эмбеддингов для семантического поиска (необязательно)"
+              hint="Если задана — нейропоиск ищет по смыслу описаний; иначе по подстроке.">
+              <input className="input" value={form.neuro_embed_model ?? ""} placeholder="напр. nomic-embed-text" onChange={(e) => set({ neuro_embed_model: e.target.value })} />
+            </Field>
+            <Check label="Автоматически описывать новые события лиц" checked={!!form.neuro_annotate_events} onChange={(v) => set({ neuro_annotate_events: v })} />
+            <Field label="Промпт описания кадра (пусто — стандартный)">
+              <textarea className="input" rows={4} value={form.neuro_prompt ?? ""} placeholder="Опиши, что происходит на кадре…" onChange={(e) => set({ neuro_prompt: e.target.value })} />
+            </Field>
+          </>
+        )}
+      </div>
+      <div className="panel col">
         <h2>Эпизоды</h2>
         <Field label="Закрывать эпизод, если нет новых событий, секунд">
           <input className="input" type="number" min={1} max={3600} value={form.episode_event_timeout} onChange={(e) => set({ episode_event_timeout: Number(e.target.value) })} />

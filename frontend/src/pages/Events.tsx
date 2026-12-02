@@ -10,6 +10,7 @@ export interface FaceEvent {
   detection_score: number; quality: number; matched: boolean; matched_card_id: number | null; matched_card_name: string | null;
   matched_face_id: number | null; confidence: number | null; matched_lists: number[]; acknowledged: boolean;
   acknowledged_date: string | null; acknowledged_reaction: string; episode_id: number | null; looks_like_confidence?: number | null;
+  description?: string | null; search_score?: number | null;
   access: "granted" | "denied" | null; access_reason: string; camera_id: number | null; liveness: number | null;
   features: { age?: number; age_group?: string; gender?: { name: "male" | "female"; confidence: number }; medmask?: { name: "none" | "correct"; confidence: number } };
 }
@@ -26,7 +27,7 @@ export function featuresText(event: FaceEvent): string {
 }
 
 const LIMIT = 60;
-const FILTER_KEYS = ["matched", "list", "group", "ack", "access", "name", "matched_card", "episode", "looks_like", "video", "gender", "mask", "age_from", "age_to", "id"] as const;
+const FILTER_KEYS = ["matched", "list", "group", "ack", "access", "name", "matched_card", "episode", "looks_like", "video", "gender", "mask", "age_from", "age_to", "id", "q"] as const;
 
 export function AccessBadge({ event }: { event: FaceEvent }) {
   if (!event.access) return null;
@@ -50,6 +51,7 @@ export function EventTile({ event, onOpen, fresh }: { event: FaceEvent; onOpen: 
             : event.confidence != null && <span className="conf" title="Схожесть с карточкой">{pct(event.confidence)}</span>}
         </div>
         <ListChips ids={event.matched_lists} />
+        {event.description && <div className="small muted ellipsis" title={event.description}>🧠 {event.description.split("\n").map((l) => l.replace(/^\s*Действие:\s*/i, "")).find((l) => l.trim()) ?? event.description}</div>}
         <div className="spread small muted"><span className="mono">{fmtSmart(event.created_date)}</span><span>{featuresText(event)}</span></div>
         <div className="spread small muted">
           <span className="ellipsis">{event.camera_group_id ? groupById.get(event.camera_group_id)?.name ?? "" : ""}</span>
@@ -86,6 +88,14 @@ export default function EventsPage() {
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nameDraft]);
+  const [qDraft, setQDraft] = useState(f.q);
+  useEffect(() => setQDraft(f.q), [f.q]);
+  useEffect(() => {
+    if (qDraft === f.q) return;
+    const timer = setTimeout(() => setFilter("q", qDraft), 450);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [qDraft]);
 
   const list = useLoad<Page<FaceEvent>>(() => {
     setMissed(0);
@@ -93,12 +103,12 @@ export default function EventsPage() {
       matched: f.matched, watch_lists: f.list ? [f.list] : undefined, camera_groups: f.group ? [f.group] : undefined,
       acknowledged: f.ack, card_name_contains: f.name, matched_card: f.matched_card, episode: f.episode,
       looks_like: f.looks_like, video_archive: f.video, access: f.access, gender: f.gender, medmask: f.mask,
-      age_gte: f.age_from, age_lte: f.age_to, id_in: f.id ? [f.id] : undefined, limit: LIMIT, offset,
+      age_gte: f.age_from, age_lte: f.age_to, id_in: f.id ? [f.id] : undefined, q: f.q || undefined, limit: LIMIT, offset,
     });
   }, [filterKey, offset]);
 
   // Новые события из ленты добавляются в начало списка, если подходят под простые фильтры.
-  const live = offset === 0 && !f.looks_like && !f.name && !f.episode && !f.id;
+  const live = offset === 0 && !f.looks_like && !f.name && !f.episode && !f.id && !f.q;
   const accepts = (e: FaceEvent) =>
     (!f.matched || String(e.matched) === f.matched) && (!f.ack || String(e.acknowledged) === f.ack) && (!f.access || e.access === f.access) &&
     (!f.list || e.matched_lists.includes(Number(f.list))) && (!f.group || e.camera_group_id === Number(f.group)) &&
@@ -163,6 +173,9 @@ export default function EventsPage() {
         </Field>
         <Field label="Имя в карточке">
           <input className="input" value={nameDraft} onChange={(e) => setNameDraft(e.target.value)} placeholder="Поиск по имени" />
+        </Field>
+        <Field label="Нейропоиск по описанию">
+          <input className="input" value={qDraft} onChange={(e) => setQDraft(e.target.value)} placeholder="напр. человек у двери" title="Поиск событий по нейроописанию кадра" />
         </Field>
         <Field label="Пол">
           <Seg value={f.gender} onChange={(v) => setFilter("gender", v)} options={[["", "Любой"], ["male", "Муж."], ["female", "Жен."]]} />

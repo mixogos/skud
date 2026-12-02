@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config
+from . import config, neuro
 from .bootstrap import init_db
 from .notifications import broadcaster
 from .routers import (
@@ -15,6 +15,7 @@ from .routers import (
     cards,
     detectors,
     face_events,
+    neuro as neuro_router,
     people,
     recognition,
     reports,
@@ -38,6 +39,7 @@ async def lifespan(_: FastAPI):
     init_db()
     broadcaster.bind(asyncio.get_running_loop())
     webhook_sender.start()
+    neuro.annotator.start()
     if config.VIDEO_WORKER_ENABLED:
         video_worker.start()
     if config.STREAMS_ENABLED:
@@ -45,6 +47,7 @@ async def lifespan(_: FastAPI):
     yield
     stream_manager.stop()
     video_worker.stop()
+    neuro.annotator.stop()
     webhook_sender.stop()
     broadcaster.unbind()
 
@@ -75,6 +78,7 @@ app.include_router(reports.router)
 app.include_router(face_events.router)
 app.include_router(people.router)
 app.include_router(security.router)
+app.include_router(neuro_router.router)
 
 
 @app.get("/healthz", tags=["Служебное"])

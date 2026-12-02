@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, Column, DateTime, Float, ForeignKey, Integer, LargeBinary, String, Table
+from sqlalchemy import JSON, Boolean, Column, DateTime, Float, ForeignKey, Integer, LargeBinary, String, Table, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -281,6 +281,24 @@ class FaceEvent(Base):
     # Решение о доступе (только для групп камер с контролем доступа): granted | denied.
     access: Mapped[str | None] = mapped_column(String(8), nullable=True, index=True)
     access_reason: Mapped[str] = mapped_column(String(256), default="")
+
+    # Нейроописание кадра (языковая модель) и его эмбеддинг для семантического поиска.
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    description_embedding: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+
+
+class NeuroReport(Base):
+    """Нейроотчёт: текстовая сводка по событиям за период, построенная языковой моделью."""
+
+    __tablename__ = "neuro_reports"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_date: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    period_start: Mapped[datetime] = mapped_column(DateTime)
+    period_end: Mapped[datetime] = mapped_column(DateTime)
+    camera_groups: Mapped[list] = mapped_column(JSON, default=list)  # по каким группам камер (пусто — все)
+    events_count: Mapped[int] = mapped_column(Integer, default=0)
+    text: Mapped[str] = mapped_column(Text, default="")
 
 
 class HumanEpisode(Base):

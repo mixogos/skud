@@ -35,6 +35,20 @@ class RuntimeSettings(BaseModel):
     )
     episode_max_duration: int = Field(default=300, ge=1, le=86400, description="Наибольшая длительность эпизода, секунд")
 
+    # --- Нейромодули (языковая модель) ---
+    neuro_enabled: bool = Field(default=False, description="Включить нейромодули (описания, отчёты, поиск)")
+    neuro_base_url: str = Field(
+        default="", max_length=512,
+        description="Адрес OpenAI-совместимого API, напр. http://localhost:11434/v1 (Ollama) или https://api.openai.com/v1",
+    )
+    neuro_model: str = Field(default="", max_length=128, description="Название модели (vision/текст), напр. qwen2.5vl или gpt-4o-mini")
+    neuro_api_key: str = Field(default="", max_length=512, description="Ключ доступа к API (если требуется)")
+    neuro_embed_model: str = Field(
+        default="", max_length=128, description="Модель эмбеддингов для семантического нейропоиска (необязательно)"
+    )
+    neuro_prompt: str = Field(default="", max_length=4000, description="Промпт для описания кадра (пусто — стандартный)")
+    neuro_annotate_events: bool = Field(default=True, description="Автоматически описывать новые события лиц")
+
 
 def get_settings(db: DbSession) -> RuntimeSettings:
     stored = {row.key: row.value["v"] for row in db.scalars(select(models.Setting))}

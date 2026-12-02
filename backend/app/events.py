@@ -6,7 +6,7 @@ import numpy as np
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session as DbSession
 
-from . import access, episodes, matching, models, storage, webhooks
+from . import access, episodes, matching, models, neuro, storage, webhooks
 from .notifications import broadcaster
 from .recognition import engine as eng
 from .recognition.attributes import get_attributes
@@ -199,6 +199,7 @@ def event_dict(event: models.FaceEvent, card_names: dict[int, str]) -> dict:
         "episode_id": event.episode_id,
         "access": event.access,
         "access_reason": event.access_reason or "",
+        "description": event.description,
     }
 
 
@@ -239,6 +240,11 @@ def publish_event(db: DbSession, event: models.FaceEvent, created: bool) -> None
     broadcaster.publish("face_event_created" if created else "face_event_updated", data)
     if created:
         webhooks.dispatch(db, "face_event_created", data)
+        # Нейроописание кадра — в фоне (если включено); описание придёт обновлением события.
+        if event.description is None:
+            settings = get_settings(db)
+            if settings.neuro_annotate_events and neuro.available(settings):
+                neuro.annotator.enqueue(event.id)
     if event.episode_id:
         episode = db.get(models.HumanEpisode, event.episode_id)
         if episode is not None:

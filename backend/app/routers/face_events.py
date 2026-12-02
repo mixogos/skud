@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session as DbSession
 
-from .. import audit, episodes, events, models, security, storage
+from .. import audit, episodes, events, models, neuro, security, storage
 from ..db import SessionLocal, get_db
 from ..deps import auth_bypassed, require
 from ..notifications import broadcaster
@@ -52,7 +52,9 @@ class FaceEventOut(BaseModel):
     episode_id: int | None
     access: str | None
     access_reason: str
+    description: str | None = None
     looks_like_confidence: float | None = None
+    search_score: float | None = None
 
 
 class EpisodeOut(BaseModel):
@@ -132,6 +134,7 @@ def list_events(
     created_date_lte: datetime | None = None,
     looks_like: str | None = Query(default=None, description="Поиск по лицу: detection:, faceobject: или faceevent:<id>"),
     threshold: float | None = Query(default=None, ge=0, le=1, description="Порог схожести для looks_like"),
+    q: str | None = Query(default=None, description="Нейропоиск по описанию события (свободный текст)"),
     limit: int = 50,
     offset: int = 0,
     db: DbSession = Depends(get_db),
@@ -198,6 +201,41 @@ def list_events(
             {**events.event_dict(found[rows[i][0]], names), "looks_like_confidence": round(float(conf[i]), 4)} for i in page
         ]
         return {"count": len(order), "results": results}
+
+    if q and q.strip():
+        q = q.strip()
+        settings = get_settings(db)
+        qvec = None
+        if neuro.embeddings_available(settings):
+            try:
+                qvec = np.asarray(neuro.embed(settings, [q])[0], dtype=np.float32)
+            except neuro.NeuroError:
+                qvec = None
+        if qvec is not None:
+            rows = db.execute(
+                select(E.id, E.description_embedding)
+                .where(*conds, E.description_embedding.is_not(None))
+                .order_by(E.id.desc()).limit(SEARCH_SCAN_LIMIT)
+            ).all()
+            try:
+                matrix = np.stack([np.frombuffer(blob, dtype=np.float32) for _, blob in rows]) if rows else None
+            except ValueError:
+                matrix = None  # эмбеддинги разной длины (сменили модель) — переходим к поиску по подстроке
+            if matrix is not None:
+                qn = qvec / (float(np.linalg.norm(qvec)) or 1.0)
+                mn = matrix / (np.linalg.norm(matrix, axis=1, keepdims=True) + 1e-9)
+                score = mn @ qn
+                order = list(np.argsort(-score))
+                page = order[offset:offset + limit]
+                found = {e.id: e for e in db.scalars(select(E).where(E.id.in_([rows[i][0] for i in page])))}
+                names = events.card_names(db, found.values())
+                results = [
+                    {**events.event_dict(found[rows[i][0]], names), "search_score": round(float(score[i]), 4)}
+                    for i in page
+                ]
+                return {"count": len(order), "results": results}
+        # Без эмбеддингов (или не получилось) — поиск по подстроке описания.
+        conds.append(E.description.icontains(q, autoescape=True))
 
     count = db.scalar(select(func.count()).select_from(E).where(*conds))
     rows = db.scalars(select(E).where(*conds).order_by(E.created_date.desc(), E.id.desc()).limit(limit).offset(offset)).all()
