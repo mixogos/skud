@@ -332,7 +332,7 @@ def test_settings_api(client, admin, roles):
         "dedup_window": 0, "unmatched_liveness_filter": False, "unmatched_liveness_min": 0.35,
         # Нейромодули: по умолчанию выключены, ключ пуст. Авто-аннотирование выключено в conftest.
         "neuro_enabled": False, "neuro_base_url": "", "neuro_model": "", "neuro_api_key": "",
-        "neuro_embed_model": "", "neuro_prompt": "", "neuro_annotate_events": False,
+        "neuro_embed_model": "", "neuro_prompt": "", "neuro_annotate_events": False, "draw_poses": False,
     }
     r = client.patch("/settings/", headers=admin, json={"episode_event_timeout": 60})
     assert r.json()["episode_event_timeout"] == 60 and r.json()["face_confidence_threshold"] == 0.7

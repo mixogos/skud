@@ -92,6 +92,28 @@ def download_objects(progress=print) -> None:
     progress("Модель детекции объектов на месте.")
 
 
+# Оценка поз людей (YOLOv8n-pose, COCO, 17 ключевых точек).
+POSE_FILE = "yolov8n_pose.onnx"
+POSE_SOURCES = {
+    POSE_FILE: (
+        "https://huggingface.co/Xenova/yolov8-pose-onnx/resolve/main/yolov8n-pose.onnx",
+        "04f6d2416266f2aba6c5ba8b26de33ed9eba3279f972ac02e33f9f1366547586",
+    ),
+}
+
+
+def pose_present() -> bool:
+    return (models_dir() / POSE_FILE).is_file()
+
+
+def download_poses(progress=print) -> None:
+    """Скачивает модель оценки поз и сверяет контрольную сумму."""
+    models_dir().mkdir(parents=True, exist_ok=True)
+    for name, (url, sha256) in POSE_SOURCES.items():
+        _fetch_verified(name, url, sha256, progress)
+    progress("Модель оценки поз на месте.")
+
+
 def detector_path() -> Path:
     return models_dir() / DETECTOR_FILE
 

@@ -30,6 +30,7 @@ class SettingsUpdate(BaseModel):
     neuro_embed_model: str | None = None
     neuro_prompt: str | None = None
     neuro_annotate_events: bool | None = None
+    draw_poses: bool | None = None
 
 
 def _masked(settings: RuntimeSettings) -> RuntimeSettings:

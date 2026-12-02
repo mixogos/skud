@@ -24,7 +24,7 @@ from sqlalchemy import select
 
 from .. import access, config, events, matching, models
 from ..db import SessionLocal
-from ..recognition import engine as eng
+from ..recognition import engine as eng, poses
 from ..settings_store import get_settings
 from .analytics import CameraAnalytics
 from .people_stream import PeopleWatcher
@@ -133,8 +133,26 @@ class _Reader(threading.Thread):
             return self.frame, self.seq
 
 
+def _draw_pose(frame: np.ndarray, pose: tuple, thick: int) -> None:
+    """Рисует позу человека: скелет (если точки есть) или прямоугольник (если позу не разобрать)."""
+    bbox, kps, label = pose
+    accent = (230, 190, 40)  # голубой (BGR)
+    if kps is None:
+        cv2.rectangle(frame, (bbox[0], bbox[1]), (bbox[2], bbox[3]), accent, thick)
+    else:
+        for a, b in poses.SKELETON:
+            if kps[a, 2] >= poses.KP_CONF and kps[b, 2] >= poses.KP_CONF:
+                cv2.line(frame, (int(kps[a, 0]), int(kps[a, 1])), (int(kps[b, 0]), int(kps[b, 1])), accent, thick)
+        for x, y, c in kps:
+            if c >= poses.KP_CONF:
+                cv2.circle(frame, (int(x), int(y)), max(2, thick), (60, 220, 255), -1)
+    if label:
+        cv2.putText(frame, label, (bbox[0], max(14, bbox[1] - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, accent, max(1, thick - 1))
+
+
 class CameraStream:
     GRAY_REFRESH = 2.0  # как часто перепроверять «серые» рамки (вдруг человека внесли в картотеку), секунд
+    POSE_INTERVAL = 0.4  # как часто пересчитывать позы, секунд (ограничивает нагрузку)
 
     def __init__(self, camera_id: int, url: str, group_id: int, settings: StreamSettings):
         self.camera_id, self.url, self.group_id, self.settings = camera_id, url, group_id, settings
@@ -148,6 +166,8 @@ class CameraStream:
         self._overlay: list[tuple[tuple[int, int, int, int], str]] = []  # (рамка лица, цвет) для онлайн-видео
         self._alerts: dict[int, str] = {}  # track_id → цвет рамки: green (из картотеки) / gray (нет в картотеке) / red (тревога)
         self._alerts_time: dict[int, float] = {}  # track_id → когда последний раз определяли цвет (для перепроверки серых)
+        self._poses: list = []  # позы людей для онлайн-видео: (рамка, точки|None, подпись)
+        self._pose_t: float = 0.0  # когда последний раз считали позы
         self.analytics = CameraAnalytics(camera_id)
         self.people = PeopleWatcher(camera_id, group_id)
         self.security = SecurityWatcher(camera_id)
@@ -178,9 +198,11 @@ class CameraStream:
         frame = reader.frame if reader is not None and reader.frame is not None else self._last_frame
         if frame is None:
             return None
-        if boxes and self._overlay:
+        if boxes and (self._overlay or self._poses):
             frame = frame.copy()
             thick = max(2, round(frame.shape[1] / 480))
+            for pose in self._poses:
+                _draw_pose(frame, pose, thick)
             for (left, top, right, bottom), mark in self._overlay:
                 # BGR: зелёный — из картотеки, серый — нет в картотеке, красный — тревога.
                 color = {"green": (60, 200, 70), "red": (40, 40, 230)}.get(mark, (150, 150, 150))
@@ -249,6 +271,8 @@ class CameraStream:
         self._alerts.clear()
         self._alerts_time.clear()
         self._overlay = []
+        self._poses = []
+        draw_poses = rt.draw_poses and poses.get_poses() is not None
         interval = 1.0 / self.settings.process_fps
         started_wall, started = models.utcnow(), time.monotonic()
         seq, got = 0, False
@@ -266,6 +290,9 @@ class CameraStream:
                 faces = [(face, face_quality(frame, face)) for face in engine.detect(frame)]
                 finished = tracker.update(frame, faces, now, engine)
                 self._update_overlay(engine, tracker.tracks, now)
+                if draw_poses and tick - self._pose_t >= self.POSE_INTERVAL:
+                    self._pose_t = tick
+                    self._update_poses(frame)
                 self.analytics.on_frame(
                     frame, [face for face, _ in faces], tracker.tracks + finished, now, started_wall + timedelta(seconds=now)
                 )
@@ -324,6 +351,23 @@ class CameraStream:
         for track_id in [k for k in self._alerts if k not in alive_ids]:
             self._alerts.pop(track_id, None)
             self._alerts_time.pop(track_id, None)
+
+    def _update_poses(self, frame: np.ndarray) -> None:
+        """Готовит позы людей для онлайн-видео: скелет при достаточном числе точек, иначе рамка."""
+        try:
+            detector = poses.get_poses()
+            if detector is None:
+                self._poses = []
+                return
+            result = []
+            for p in detector.detect(frame):
+                if p.good() >= poses.MIN_GOOD_KP:
+                    result.append((p.bbox, p.keypoints, poses.classify(p.keypoints)))
+                else:
+                    result.append((p.bbox, None, ""))  # позу не разобрать — прямоугольник
+            self._poses = result
+        except Exception:
+            log.exception("Сбой оценки поз в онлайн-видео камеры %s", self.camera_id)
 
     def _register(self, engine: eng.FaceEngine, tracks: list[Track], started_wall: datetime) -> None:
         for track in tracks:

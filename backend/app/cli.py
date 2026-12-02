@@ -45,6 +45,7 @@ def main() -> int:
         model_store.download_attributes()
         model_store.download_people()
         model_store.download_objects()
+        model_store.download_poses()
         return 0
 
     init_db()

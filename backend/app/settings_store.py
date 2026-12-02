@@ -48,6 +48,7 @@ class RuntimeSettings(BaseModel):
     )
     neuro_prompt: str = Field(default="", max_length=4000, description="Промпт для описания кадра (пусто — стандартный)")
     neuro_annotate_events: bool = Field(default=True, description="Автоматически описывать новые события лиц")
+    draw_poses: bool = Field(default=False, description="Рисовать позы людей (скелет) в онлайн-видео; кого не разобрать — прямоугольником")
 
 
 def get_settings(db: DbSession) -> RuntimeSettings:

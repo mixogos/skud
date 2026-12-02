@@ -164,6 +164,11 @@ function General() {
         )}
       </div>
       <div className="panel col">
+        <h2>Онлайн-видео</h2>
+        <Check label="Рисовать позы людей (скелет)" checked={!!form.draw_poses} onChange={(v) => set({ draw_poses: v })} />
+        {form.draw_poses && <div className="muted small">Определяет и рисует скелет каждого человека; у кого позу не разобрать — обводит прямоугольником. Добавляет нагрузку на процессор.</div>}
+      </div>
+      <div className="panel col">
         <h2>Эпизоды</h2>
         <Field label="Закрывать эпизод, если нет новых событий, секунд">
           <input className="input" type="number" min={1} max={3600} value={form.episode_event_timeout} onChange={(e) => set({ episode_event_timeout: Number(e.target.value) })} />
