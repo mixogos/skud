@@ -3,7 +3,7 @@
 ; (сначала должна быть собрана папка dist\SKUD через PyInstaller)
 
 #define AppName "СКУД — распознавание лиц"
-#define AppVersion "0.12.0"
+#define AppVersion "0.12.1"
 #define AppExe "SKUD.exe"
 
 [Setup]

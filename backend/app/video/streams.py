@@ -133,6 +133,50 @@ class _Reader(threading.Thread):
             return self.frame, self.seq
 
 
+class _PoseWorker(threading.Thread):
+    """Считает позы людей в отдельном потоке — чтобы тяжёлый инференс YOLO-pose не
+    тормозил ни анализ лиц, ни онлайн-картинку. Берёт самый свежий кадр читателя и
+    держит последний результат; рисует его накладкой snapshot().
+    """
+
+    MIN_PERIOD = 0.15  # не чаще ~6 раз/с, чтобы оставить ядро анализу лиц
+
+    def __init__(self, detector: "poses.PoseDetector", reader: "_Reader"):
+        super().__init__(name="camera-poses", daemon=True)
+        self.detector, self.reader = detector, reader
+        self.poses: list = []  # (рамка, точки|None, подпись)
+        self.stop_flag = False
+
+    def run(self) -> None:
+        last_seq = -1
+        try:
+            while not self.stop_flag:
+                reader = self.reader
+                with reader.cond:
+                    reader.cond.wait_for(
+                        lambda: reader.seq != last_seq or reader.ended or self.stop_flag, 0.5
+                    )
+                    frame, last_seq, ended = reader.frame, reader.seq, reader.ended
+                if self.stop_flag or ended:
+                    break
+                if frame is None:
+                    continue
+                started = time.monotonic()
+                try:
+                    result = []
+                    for p in self.detector.detect(frame):
+                        if p.good() >= poses.MIN_GOOD_KP:
+                            result.append((p.bbox, p.keypoints, poses.classify(p.keypoints)))
+                        else:
+                            result.append((p.bbox, None, ""))  # позу не разобрать — прямоугольник
+                    self.poses = result
+                except Exception:
+                    log.exception("Сбой оценки поз в онлайн-видео")
+                time.sleep(max(0.0, self.MIN_PERIOD - (time.monotonic() - started)))
+        finally:
+            self.poses = []
+
+
 def _draw_pose(frame: np.ndarray, pose: tuple, thick: int) -> None:
     """Рисует позу человека: скелет (если точки есть) или прямоугольник (если позу не разобрать)."""
     bbox, kps, label = pose
@@ -152,7 +196,6 @@ def _draw_pose(frame: np.ndarray, pose: tuple, thick: int) -> None:
 
 class CameraStream:
     GRAY_REFRESH = 2.0  # как часто перепроверять «серые» рамки (вдруг человека внесли в картотеку), секунд
-    POSE_INTERVAL = 0.4  # как часто пересчитывать позы, секунд (ограничивает нагрузку)
 
     def __init__(self, camera_id: int, url: str, group_id: int, settings: StreamSettings):
         self.camera_id, self.url, self.group_id, self.settings = camera_id, url, group_id, settings
@@ -166,8 +209,7 @@ class CameraStream:
         self._overlay: list[tuple[tuple[int, int, int, int], str]] = []  # (рамка лица, цвет) для онлайн-видео
         self._alerts: dict[int, str] = {}  # track_id → цвет рамки: green (из картотеки) / gray (нет в картотеке) / red (тревога)
         self._alerts_time: dict[int, float] = {}  # track_id → когда последний раз определяли цвет (для перепроверки серых)
-        self._poses: list = []  # позы людей для онлайн-видео: (рамка, точки|None, подпись)
-        self._pose_t: float = 0.0  # когда последний раз считали позы
+        self._pose_worker: "_PoseWorker | None" = None  # отдельный поток оценки поз (если включено)
         self.analytics = CameraAnalytics(camera_id)
         self.people = PeopleWatcher(camera_id, group_id)
         self.security = SecurityWatcher(camera_id)
@@ -198,10 +240,12 @@ class CameraStream:
         frame = reader.frame if reader is not None and reader.frame is not None else self._last_frame
         if frame is None:
             return None
-        if boxes and (self._overlay or self._poses):
+        worker = self._pose_worker
+        poses_now = worker.poses if worker is not None else []
+        if boxes and (self._overlay or poses_now):
             frame = frame.copy()
             thick = max(2, round(frame.shape[1] / 480))
-            for pose in self._poses:
+            for pose in poses_now:
                 _draw_pose(frame, pose, thick)
             for (left, top, right, bottom), mark in self._overlay:
                 # BGR: зелёный — из картотеки, серый — нет в картотеке, красный — тревога.
@@ -271,8 +315,12 @@ class CameraStream:
         self._alerts.clear()
         self._alerts_time.clear()
         self._overlay = []
-        self._poses = []
-        draw_poses = rt.draw_poses and poses.get_poses() is not None
+        # Позы считает отдельный поток: он не тормозит анализ лиц и берёт самый свежий
+        # кадр читателя, поэтому скелеты не отстают от движущейся картинки.
+        detector = poses.get_poses() if rt.draw_poses else None
+        if detector is not None:
+            self._pose_worker = _PoseWorker(detector, reader)
+            self._pose_worker.start()
         interval = 1.0 / self.settings.process_fps
         started_wall, started = models.utcnow(), time.monotonic()
         seq, got = 0, False
@@ -290,9 +338,6 @@ class CameraStream:
                 faces = [(face, face_quality(frame, face)) for face in engine.detect(frame)]
                 finished = tracker.update(frame, faces, now, engine)
                 self._update_overlay(engine, tracker.tracks, now)
-                if draw_poses and tick - self._pose_t >= self.POSE_INTERVAL:
-                    self._pose_t = tick
-                    self._update_poses(frame)
                 self.analytics.on_frame(
                     frame, [face for face, _ in faces], tracker.tracks + finished, now, started_wall + timedelta(seconds=now)
                 )
@@ -308,6 +353,9 @@ class CameraStream:
                 self._register(engine, tracker.flush(), started_wall)
                 self.people.finish(started_wall)
         finally:
+            if self._pose_worker is not None:
+                self._pose_worker.stop_flag = True
+                self._pose_worker = None
             reader.stop_flag = True
             self._reader = None
         return got
@@ -351,23 +399,6 @@ class CameraStream:
         for track_id in [k for k in self._alerts if k not in alive_ids]:
             self._alerts.pop(track_id, None)
             self._alerts_time.pop(track_id, None)
-
-    def _update_poses(self, frame: np.ndarray) -> None:
-        """Готовит позы людей для онлайн-видео: скелет при достаточном числе точек, иначе рамка."""
-        try:
-            detector = poses.get_poses()
-            if detector is None:
-                self._poses = []
-                return
-            result = []
-            for p in detector.detect(frame):
-                if p.good() >= poses.MIN_GOOD_KP:
-                    result.append((p.bbox, p.keypoints, poses.classify(p.keypoints)))
-                else:
-                    result.append((p.bbox, None, ""))  # позу не разобрать — прямоугольник
-            self._poses = result
-        except Exception:
-            log.exception("Сбой оценки поз в онлайн-видео камеры %s", self.camera_id)
 
     def _register(self, engine: eng.FaceEngine, tracks: list[Track], started_wall: datetime) -> None:
         for track in tracks:
