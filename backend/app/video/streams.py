@@ -169,12 +169,14 @@ class _PoseWorker(threading.Thread):
                     continue
                 started = time.monotonic()
                 try:
+                    detected = self.detector.detect(frame)
+                    colors = _assign_pose_colors([p.bbox for p in detected])
                     result = []
-                    for p in self.detector.detect(frame):
+                    for p, color in zip(detected, colors):
                         if p.good() >= poses.MIN_GOOD_KP:
-                            result.append((p.bbox, p.keypoints, poses.classify(p.keypoints)))
+                            result.append((p.bbox, p.keypoints, poses.classify(p.keypoints), color))
                         else:
-                            result.append((p.bbox, None, ""))  # позу не разобрать — прямоугольник
+                            result.append((p.bbox, None, "", color))  # позу не разобрать — прямоугольник
                     self.poses = result
                 except Exception:
                     log.exception("Сбой оценки поз в онлайн-видео")
@@ -183,24 +185,55 @@ class _PoseWorker(threading.Thread):
             self.poses = []
 
 
-POSE_ACCENT = (230, 190, 40)  # голубой (BGR) — цвет скелета и силуэта
+# Палитра цветов поз (BGR). Первый — привычный голубой: его получают одиночные люди.
+# Рядом стоящим/пересекающимся соседям назначаются разные цвета, чтобы их позы не сливались.
+POSE_PALETTE = [
+    (230, 190, 40),   # голубой
+    (40, 150, 250),   # оранжевый
+    (90, 215, 95),    # зелёный
+    (205, 95, 230),   # розово-фиолетовый
+    (55, 230, 240),   # жёлтый
+    (240, 130, 90),   # синий
+]
+KEYPOINT_DOT = (255, 255, 255)  # точки суставов — белые, видны на линии любого цвета
 
 
-def _draw_skeleton(frame: np.ndarray, bbox: tuple, kps, label: str, thick: int) -> None:
-    """Рисует геометрию позы: линии скелета, точки суставов и подпись (стоит/сидит/…)."""
+def _boxes_near(a: tuple, b: tuple, margin: float = 0.12) -> bool:
+    """Близки ли рамки людей: пересекаются или почти касаются (с запасом margin от размера)."""
+    amx, amy = (a[2] - a[0]) * margin, (a[3] - a[1]) * margin
+    bmx, bmy = (b[2] - b[0]) * margin, (b[3] - b[1]) * margin
+    return not (a[2] + amx < b[0] - bmx or b[2] + bmx < a[0] - amx
+                or a[3] + amy < b[1] - bmy or b[3] + bmy < a[1] - amy)
+
+
+def _assign_pose_colors(boxes: list[tuple]) -> list[tuple]:
+    """Жадная раскраска: близким людям — разные цвета, одиночным — первый (голубой)."""
+    order = sorted(range(len(boxes)), key=lambda i: (boxes[i][0], boxes[i][1]))
+    idx = [0] * len(boxes)
+    for pos, i in enumerate(order):
+        used = {idx[j] for j in order[:pos] if _boxes_near(boxes[i], boxes[j])}
+        c = 0
+        while c in used:
+            c += 1
+        idx[i] = c
+    return [POSE_PALETTE[i % len(POSE_PALETTE)] for i in idx]
+
+
+def _draw_skeleton(frame: np.ndarray, bbox: tuple, kps, label: str, color: tuple, thick: int) -> None:
+    """Рисует геометрию позы: линии скелета (своим цветом), точки суставов и подпись."""
     for a, b in poses.SKELETON:
         if kps[a, 2] >= poses.KP_CONF and kps[b, 2] >= poses.KP_CONF:
-            cv2.line(frame, (int(kps[a, 0]), int(kps[a, 1])), (int(kps[b, 0]), int(kps[b, 1])), POSE_ACCENT, thick)
+            cv2.line(frame, (int(kps[a, 0]), int(kps[a, 1])), (int(kps[b, 0]), int(kps[b, 1])), color, thick)
     for x, y, c in kps:
         if c >= poses.KP_CONF:
-            cv2.circle(frame, (int(x), int(y)), max(2, thick), (60, 220, 255), -1)
+            cv2.circle(frame, (int(x), int(y)), max(2, thick), KEYPOINT_DOT, -1)
     if label:
-        cv2.putText(frame, label, (bbox[0], max(14, bbox[1] - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, POSE_ACCENT, max(1, thick - 1))
+        cv2.putText(frame, label, (bbox[0], max(14, bbox[1] - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, max(1, thick - 1))
 
 
-def _draw_silhouette(frame: np.ndarray, bbox: tuple, thick: int) -> None:
-    """Рисует силуэт человека — прямоугольник вокруг фигуры."""
-    cv2.rectangle(frame, (bbox[0], bbox[1]), (bbox[2], bbox[3]), POSE_ACCENT, thick)
+def _draw_silhouette(frame: np.ndarray, bbox: tuple, color: tuple, thick: int) -> None:
+    """Рисует силуэт человека — прямоугольник вокруг фигуры (своим цветом)."""
+    cv2.rectangle(frame, (bbox[0], bbox[1]), (bbox[2], bbox[3]), color, thick)
 
 
 class CameraStream:
@@ -279,11 +312,11 @@ class CameraStream:
         if (faces and self._overlay) or poses_now:
             frame = frame.copy()
             thick = max(2, round(frame.shape[1] / 480))
-            for bbox, kps, label in poses_now:
+            for bbox, kps, label, color in poses_now:
                 if geometry and kps is not None:
-                    _draw_skeleton(frame, bbox, kps, label, thick)
+                    _draw_skeleton(frame, bbox, kps, label, color, thick)
                 if silhouettes:
-                    _draw_silhouette(frame, bbox, thick)
+                    _draw_silhouette(frame, bbox, color, thick)
             if faces:
                 for (left, top, right, bottom), mark in self._overlay:
                     # BGR: зелёный — из картотеки, серый — нет в картотеке, красный — тревога.

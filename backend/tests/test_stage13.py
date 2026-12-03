@@ -40,6 +40,16 @@ def test_draw_poses_setting(client, admin):
     assert r.status_code == 200 and r.json()["draw_poses"] is True
 
 
+def test_pose_colors_by_proximity():
+    # Близким людям — разные цвета (чтобы позы не сливались), одиночным — первый (голубой).
+    from app.video.streams import _assign_pose_colors, POSE_PALETTE
+
+    far = _assign_pose_colors([(0, 0, 50, 100), (500, 0, 550, 100)])
+    assert far[0] == far[1] == POSE_PALETTE[0]
+    near = _assign_pose_colors([(0, 0, 100, 200), (50, 0, 150, 200)])
+    assert near[0] != near[1]
+
+
 def test_viewer_counter():
     # Позы считаются только для зрителей, запросивших геометрию/силуэты (poses=True).
     from app.video.streams import CameraStream
