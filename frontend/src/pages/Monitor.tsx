@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { get, Page } from "../api";
 import { useApp } from "../ctx";
@@ -107,20 +107,30 @@ function groupName(groupById: Map<number, { name: string }>, cam: Camera): strin
 /** Живой кадр: пока камера «на связи», браузер держит открытым MJPEG-поток в теге img.
  * overlays задаёт разметку (лица/геометрия/силуэты); без неё — чистое видео (плитки). */
 function Feed({ cam, overlays }: { cam: Camera; overlays?: Overlays }) {
+  const imgRef = useRef<HTMLImageElement>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => setFailed(false), [cam.state]);
+
+  const online = cam.state === "ONLINE" && !failed;
   const query = overlays
     ? (Object.keys(overlays) as (keyof Overlays)[]).filter((k) => overlays[k]).map((k) => `${k}=true`).join("&")
     : "";
-  if (cam.state === "ONLINE" && !failed) {
-    // key по состоянию и набору слоёв: при возврате «на связи» или смене разметки поток пересоздаётся.
-    return (
-      <img
-        key={`${cam.state}?${query}`} className="monitor-video"
-        src={`/cameras/${cam.id}/mjpeg/${query ? "?" + query : ""}`}
-        alt={`Видео с камеры «${cam.name}»`} onError={() => setFailed(true)}
-      />
-    );
+  const src = online ? `/cameras/${cam.id}/mjpeg/${query ? "?" + query : ""}` : "";
+
+  // MJPEG в <img>: при смене потока (другая разметка, переподключение) сначала ОБРЫВАЕМ прежнее
+  // соединение, сняв src. Иначе Chromium/WebView2 держит старые multipart-потоки открытыми, они
+  // копятся до лимита соединений с хостом — и новый поток «висит» чёрным. removeAttribute не
+  // вызывает событие error (в отличие от src="").
+  useEffect(() => {
+    const img = imgRef.current;
+    if (!img) return;
+    img.removeAttribute("src");
+    if (src) img.src = src;
+    return () => img.removeAttribute("src");
+  }, [src]);
+
+  if (online) {
+    return <img ref={imgRef} className="monitor-video" alt={`Видео с камеры «${cam.name}»`} onError={() => setFailed(true)} />;
   }
   const label = failed ? "нет сигнала" : STATES[cam.state]?.[0] ?? cam.state;
   return (
