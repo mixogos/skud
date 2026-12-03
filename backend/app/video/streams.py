@@ -141,9 +141,9 @@ class _PoseWorker(threading.Thread):
 
     MIN_PERIOD = 0.15  # не чаще ~6 раз/с, чтобы оставить ядро анализу лиц
 
-    def __init__(self, detector: "poses.PoseDetector", reader: "_Reader"):
+    def __init__(self, detector: "poses.PoseDetector", reader: "_Reader", stream: "CameraStream"):
         super().__init__(name="camera-poses", daemon=True)
-        self.detector, self.reader = detector, reader
+        self.detector, self.reader, self.stream = detector, reader, stream
         self.poses: list = []  # (рамка, точки|None, подпись)
         self.stop_flag = False
 
@@ -151,6 +151,12 @@ class _PoseWorker(threading.Thread):
         last_seq = -1
         try:
             while not self.stop_flag:
+                # Позы нужны только для онлайн-просмотра: пока камеру никто не смотрит,
+                # не тратим процессор на инференс — всё ядро достаётся анализу лиц.
+                if self.stream.viewers <= 0:
+                    self.poses = []
+                    time.sleep(0.3)
+                    continue
                 reader = self.reader
                 with reader.cond:
                     reader.cond.wait_for(
@@ -210,6 +216,8 @@ class CameraStream:
         self._alerts: dict[int, str] = {}  # track_id → цвет рамки: green (из картотеки) / gray (нет в картотеке) / red (тревога)
         self._alerts_time: dict[int, float] = {}  # track_id → когда последний раз определяли цвет (для перепроверки серых)
         self._pose_worker: "_PoseWorker | None" = None  # отдельный поток оценки поз (если включено)
+        self._viewers = 0  # сколько клиентов сейчас смотрят онлайн-видео этой камеры
+        self._viewers_lock = threading.Lock()
         self.analytics = CameraAnalytics(camera_id)
         self.people = PeopleWatcher(camera_id, group_id)
         self.security = SecurityWatcher(camera_id)
@@ -224,6 +232,20 @@ class CameraStream:
     def stop(self, wait: float = 3.0) -> None:
         self._stop.set()
         self._thread.join(timeout=wait)
+
+    @property
+    def viewers(self) -> int:
+        return self._viewers
+
+    def watch(self) -> None:
+        """Клиент открыл онлайн-видео камеры (включает оценку поз, пока его смотрят)."""
+        with self._viewers_lock:
+            self._viewers += 1
+
+    def unwatch(self) -> None:
+        """Клиент закрыл онлайн-видео камеры."""
+        with self._viewers_lock:
+            self._viewers = max(0, self._viewers - 1)
 
     @property
     def fps(self) -> float:
@@ -319,7 +341,7 @@ class CameraStream:
         # кадр читателя, поэтому скелеты не отстают от движущейся картинки.
         detector = poses.get_poses() if rt.draw_poses else None
         if detector is not None:
-            self._pose_worker = _PoseWorker(detector, reader)
+            self._pose_worker = _PoseWorker(detector, reader, self)
             self._pose_worker.start()
         interval = 1.0 / self.settings.process_fps
         started_wall, started = models.utcnow(), time.monotonic()

@@ -163,18 +163,29 @@ def camera_mjpeg(camera_id: int, db: DbSession = Depends(get_db), _: models.User
     def frames():
         interval = 1.0 / MJPEG_FPS
         empty = 0
-        while True:
-            stream = stream_manager.get(camera_id)
-            data = stream.snapshot(boxes=True) if stream is not None else None
-            if data is None:
-                empty += 1
-                if empty > 200:  # ~20 секунд без кадров — закрываем поток
-                    return
-                time.sleep(0.1)
-                continue
-            empty = 0
-            yield b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n%s\r\n" % (len(data), data)
-            time.sleep(interval)
+        watching = None  # камера, которой мы сообщили о зрителе (чтобы снять ровно её)
+        try:
+            while True:
+                stream = stream_manager.get(camera_id)
+                if stream is not None and stream is not watching:
+                    # Сообщаем камере, что её смотрят — пока есть зритель, считаются позы.
+                    if watching is not None:
+                        watching.unwatch()
+                    stream.watch()
+                    watching = stream
+                data = stream.snapshot(boxes=True) if stream is not None else None
+                if data is None:
+                    empty += 1
+                    if empty > 200:  # ~20 секунд без кадров — закрываем поток
+                        return
+                    time.sleep(0.1)
+                    continue
+                empty = 0
+                yield b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n%s\r\n" % (len(data), data)
+                time.sleep(interval)
+        finally:
+            if watching is not None:
+                watching.unwatch()
 
     return StreamingResponse(
         frames(), media_type="multipart/x-mixed-replace; boundary=frame", headers={"Cache-Control": "no-store"}
