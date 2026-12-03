@@ -43,8 +43,9 @@ def _session(file_name: str):
     import onnxruntime as ort
 
     opts = ort.SessionOptions()
-    if config.INFERENCE_THREADS > 0:
-        opts.intra_op_num_threads = config.INFERENCE_THREADS
+    # Оценка поз идёт в фоне параллельно с распознаванием лиц — ограничиваем число ядер,
+    # иначе две сети насыщают процессор, тормозят друг друга и онлайн-видео встаёт.
+    opts.intra_op_num_threads = config.INFERENCE_THREADS if config.INFERENCE_THREADS > 0 else config.BACKGROUND_THREADS
     session = ort.InferenceSession(str(model_store.models_dir() / file_name), opts, providers=["CPUExecutionProvider"])
     return session, session.get_inputs()[0].name
 

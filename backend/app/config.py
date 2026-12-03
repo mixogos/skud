@@ -58,8 +58,13 @@ WEBHOOK_TIMEOUT = float(os.environ.get("SKUD_WEBHOOK_TIMEOUT", "5"))
 # Пауза перед повторной отправкой, секунд; с каждой попыткой удваивается.
 WEBHOOK_RETRY_DELAY = float(os.environ.get("SKUD_WEBHOOK_RETRY_DELAY", "1"))
 
-# Число потоков процессора для нейросетей (0 — выбрать автоматически).
+# Число потоков процессора для нейросетей (0 — выбрать автоматически = все ядра).
 INFERENCE_THREADS = int(os.environ.get("SKUD_INFERENCE_THREADS", "0"))
+
+# Число потоков для ФОНОВЫХ детекторов (позы, объекты): они работают параллельно с
+# распознаванием лиц, поэтому не должны забирать все ядра — иначе обе сети буксуют.
+# 0 — выбрать автоматически (четверть ядер, но не меньше одного).
+BACKGROUND_THREADS = int(os.environ.get("SKUD_BACKGROUND_THREADS", "0")) or max(1, (os.cpu_count() or 4) // 4)
 
 # Защита от подбора пароля: после N неудач подряд вход блокируется на LOCK_MINUTES.
 MAX_FAILED_LOGINS = int(os.environ.get("SKUD_MAX_FAILED_LOGINS", "5"))
