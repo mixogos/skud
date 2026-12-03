@@ -204,6 +204,11 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .monitor-video { width: 100%; height: 100%; max-height: 72vh; object-fit: contain; display: block; }
 .feed-off { color: var(--muted); font-size: 13px; text-align: center; padding: 16px; line-height: 1.4; }
 .monitor-cap { padding: 8px 10px; gap: 8px; align-items: center; }
+/* Панель выбора разметки в крупном виде камеры */
+.monitor-layers { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.layer-btn { height: 30px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2); color: var(--muted); cursor: pointer; font-weight: 500; font-size: 13px; white-space: nowrap; }
+.layer-btn:hover { border-color: var(--muted); }
+.layer-btn.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 
 /* --- Баннер обновления приложения --- */
 .update-banner { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; padding: 10px 14px; border-radius: var(--radius); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--text); }

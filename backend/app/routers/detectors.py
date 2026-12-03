@@ -156,9 +156,22 @@ MJPEG_FPS = 12  # сколько кадров в секунду отдавать
 
 
 @router.get("/cameras/{camera_id}/mjpeg/")
-def camera_mjpeg(camera_id: int, db: DbSession = Depends(get_db), _: models.User = Depends(require("camera:view"))):
-    """Живое видео с камеры (MJPEG, multipart/x-mixed-replace) — для онлайн-просмотра в браузере."""
+def camera_mjpeg(
+    camera_id: int,
+    faces: bool = False,
+    geometry: bool = False,
+    silhouettes: bool = False,
+    db: DbSession = Depends(get_db),
+    _: models.User = Depends(require("camera:view")),
+):
+    """Живое видео с камеры (MJPEG, multipart/x-mixed-replace) — для онлайн-просмотра.
+
+    Какие наложения рисовать, выбирает клиент параметрами: faces — рамки лиц,
+    geometry — скелет позы, silhouettes — прямоугольник-силуэт. Без параметров —
+    чистое видео (плитки на странице «Онлайн»).
+    """
     _get(db, camera_id, external=False)
+    needs_poses = geometry or silhouettes
 
     def frames():
         interval = 1.0 / MJPEG_FPS
@@ -168,12 +181,13 @@ def camera_mjpeg(camera_id: int, db: DbSession = Depends(get_db), _: models.User
             while True:
                 stream = stream_manager.get(camera_id)
                 if stream is not None and stream is not watching:
-                    # Сообщаем камере, что её смотрят — пока есть зритель, считаются позы.
+                    # Отмечаем зрителя; оценка поз включается, только если он их запросил.
                     if watching is not None:
-                        watching.unwatch()
-                    stream.watch()
+                        watching.unwatch(needs_poses)
+                    stream.watch(needs_poses)
                     watching = stream
-                data = stream.snapshot(boxes=True) if stream is not None else None
+                data = (stream.snapshot(faces=faces, geometry=geometry, silhouettes=silhouettes)
+                        if stream is not None else None)
                 if data is None:
                     empty += 1
                     if empty > 200:  # ~20 секунд без кадров — закрываем поток
@@ -185,7 +199,7 @@ def camera_mjpeg(camera_id: int, db: DbSession = Depends(get_db), _: models.User
                 time.sleep(interval)
         finally:
             if watching is not None:
-                watching.unwatch()
+                watching.unwatch(needs_poses)
 
     return StreamingResponse(
         frames(), media_type="multipart/x-mixed-replace; boundary=frame", headers={"Cache-Control": "no-store"}

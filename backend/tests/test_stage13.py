@@ -41,17 +41,19 @@ def test_draw_poses_setting(client, admin):
 
 
 def test_viewer_counter():
-    # Позы считаются только пока камеру смотрят — счётчик зрителей не уходит ниже нуля.
+    # Позы считаются только для зрителей, запросивших геометрию/силуэты (poses=True).
     from app.video.streams import CameraStream
     from app.video.tracker import StreamSettings
 
     stream = CameraStream(1, "0", 1, StreamSettings())
-    assert stream.viewers == 0
-    stream.watch()
-    stream.watch()
-    assert stream.viewers == 2
-    stream.unwatch()
-    assert stream.viewers == 1
-    stream.unwatch()
-    stream.unwatch()  # лишний unwatch не делает счётчик отрицательным
-    assert stream.viewers == 0
+    assert stream.pose_viewers == 0
+    stream.watch(poses=False)  # смотрит только лица — позы не нужны
+    assert stream.pose_viewers == 0
+    stream.watch(poses=True)
+    stream.watch(poses=True)
+    assert stream.pose_viewers == 2
+    stream.unwatch(poses=True)
+    assert stream.pose_viewers == 1
+    stream.unwatch(poses=True)
+    stream.unwatch(poses=True)  # лишний unwatch не делает счётчик отрицательным
+    assert stream.pose_viewers == 0

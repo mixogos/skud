@@ -151,9 +151,9 @@ class _PoseWorker(threading.Thread):
         last_seq = -1
         try:
             while not self.stop_flag:
-                # Позы нужны только для онлайн-просмотра: пока камеру никто не смотрит,
-                # не тратим процессор на инференс — всё ядро достаётся анализу лиц.
-                if self.stream.viewers <= 0:
+                # Позы нужны только тем зрителям, кто включил геометрию/силуэты: пока
+                # таких нет, не тратим процессор на инференс — ядра достаются анализу лиц.
+                if self.stream.pose_viewers <= 0:
                     self.poses = []
                     time.sleep(0.3)
                     continue
@@ -183,21 +183,24 @@ class _PoseWorker(threading.Thread):
             self.poses = []
 
 
-def _draw_pose(frame: np.ndarray, pose: tuple, thick: int) -> None:
-    """Рисует позу человека: скелет (если точки есть) или прямоугольник (если позу не разобрать)."""
-    bbox, kps, label = pose
-    accent = (230, 190, 40)  # голубой (BGR)
-    if kps is None:
-        cv2.rectangle(frame, (bbox[0], bbox[1]), (bbox[2], bbox[3]), accent, thick)
-    else:
-        for a, b in poses.SKELETON:
-            if kps[a, 2] >= poses.KP_CONF and kps[b, 2] >= poses.KP_CONF:
-                cv2.line(frame, (int(kps[a, 0]), int(kps[a, 1])), (int(kps[b, 0]), int(kps[b, 1])), accent, thick)
-        for x, y, c in kps:
-            if c >= poses.KP_CONF:
-                cv2.circle(frame, (int(x), int(y)), max(2, thick), (60, 220, 255), -1)
+POSE_ACCENT = (230, 190, 40)  # голубой (BGR) — цвет скелета и силуэта
+
+
+def _draw_skeleton(frame: np.ndarray, bbox: tuple, kps, label: str, thick: int) -> None:
+    """Рисует геометрию позы: линии скелета, точки суставов и подпись (стоит/сидит/…)."""
+    for a, b in poses.SKELETON:
+        if kps[a, 2] >= poses.KP_CONF and kps[b, 2] >= poses.KP_CONF:
+            cv2.line(frame, (int(kps[a, 0]), int(kps[a, 1])), (int(kps[b, 0]), int(kps[b, 1])), POSE_ACCENT, thick)
+    for x, y, c in kps:
+        if c >= poses.KP_CONF:
+            cv2.circle(frame, (int(x), int(y)), max(2, thick), (60, 220, 255), -1)
     if label:
-        cv2.putText(frame, label, (bbox[0], max(14, bbox[1] - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, accent, max(1, thick - 1))
+        cv2.putText(frame, label, (bbox[0], max(14, bbox[1] - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, POSE_ACCENT, max(1, thick - 1))
+
+
+def _draw_silhouette(frame: np.ndarray, bbox: tuple, thick: int) -> None:
+    """Рисует силуэт человека — прямоугольник вокруг фигуры."""
+    cv2.rectangle(frame, (bbox[0], bbox[1]), (bbox[2], bbox[3]), POSE_ACCENT, thick)
 
 
 class CameraStream:
@@ -217,6 +220,7 @@ class CameraStream:
         self._alerts_time: dict[int, float] = {}  # track_id → когда последний раз определяли цвет (для перепроверки серых)
         self._pose_worker: "_PoseWorker | None" = None  # отдельный поток оценки поз (если включено)
         self._viewers = 0  # сколько клиентов сейчас смотрят онлайн-видео этой камеры
+        self._pose_viewers = 0  # из них — сколько запросили геометрию/силуэты (нужна оценка поз)
         self._viewers_lock = threading.Lock()
         self.analytics = CameraAnalytics(camera_id)
         self.people = PeopleWatcher(camera_id, group_id)
@@ -234,18 +238,24 @@ class CameraStream:
         self._thread.join(timeout=wait)
 
     @property
-    def viewers(self) -> int:
-        return self._viewers
+    def pose_viewers(self) -> int:
+        """Сколько клиентов сейчас смотрят с запросом геометрии/силуэтов (нужна оценка поз)."""
+        return self._pose_viewers
 
-    def watch(self) -> None:
-        """Клиент открыл онлайн-видео камеры (включает оценку поз, пока его смотрят)."""
+    def watch(self, poses: bool = False) -> None:
+        """Клиент открыл онлайн-видео камеры. poses=True — ему нужны геометрия/силуэты,
+        тогда включается оценка поз (пока такой зритель есть)."""
         with self._viewers_lock:
             self._viewers += 1
+            if poses:
+                self._pose_viewers += 1
 
-    def unwatch(self) -> None:
-        """Клиент закрыл онлайн-видео камеры."""
+    def unwatch(self, poses: bool = False) -> None:
+        """Клиент закрыл онлайн-видео камеры (poses — с теми же флагами, что и watch)."""
         with self._viewers_lock:
             self._viewers = max(0, self._viewers - 1)
+            if poses:
+                self._pose_viewers = max(0, self._pose_viewers - 1)
 
     @property
     def fps(self) -> float:
@@ -254,25 +264,31 @@ class CameraStream:
             return 0.0
         return round((len(times) - 1) / max(times[-1] - times[0], 1e-6), 1)
 
-    def snapshot(self, max_side: int = 960, boxes: bool = False) -> bytes | None:
+    def snapshot(self, max_side: int = 960, *, faces: bool = False,
+                 geometry: bool = False, silhouettes: bool = False) -> bytes | None:
         # Онлайн-видео берёт самый свежий кадр читателя (частота камеры), а не последний
         # проанализированный (частота анализа). Так картинка плавная даже когда анализ
-        # идёт медленно; рамки накладываются из последнего анализа и чуть отстают.
+        # идёт медленно; наложения берутся из последнего анализа и чуть отстают.
+        # Слои выбираются вызывающим: лица (рамки), геометрия (скелет), силуэты (прямоугольник).
         reader = self._reader
         frame = reader.frame if reader is not None and reader.frame is not None else self._last_frame
         if frame is None:
             return None
         worker = self._pose_worker
-        poses_now = worker.poses if worker is not None else []
-        if boxes and (self._overlay or poses_now):
+        poses_now = worker.poses if (worker is not None and (geometry or silhouettes)) else []
+        if (faces and self._overlay) or poses_now:
             frame = frame.copy()
             thick = max(2, round(frame.shape[1] / 480))
-            for pose in poses_now:
-                _draw_pose(frame, pose, thick)
-            for (left, top, right, bottom), mark in self._overlay:
-                # BGR: зелёный — из картотеки, серый — нет в картотеке, красный — тревога.
-                color = {"green": (60, 200, 70), "red": (40, 40, 230)}.get(mark, (150, 150, 150))
-                cv2.rectangle(frame, (left, top), (right, bottom), color, thick)
+            for bbox, kps, label in poses_now:
+                if geometry and kps is not None:
+                    _draw_skeleton(frame, bbox, kps, label, thick)
+                if silhouettes:
+                    _draw_silhouette(frame, bbox, thick)
+            if faces:
+                for (left, top, right, bottom), mark in self._overlay:
+                    # BGR: зелёный — из картотеки, серый — нет в картотеке, красный — тревога.
+                    color = {"green": (60, 200, 70), "red": (40, 40, 230)}.get(mark, (150, 150, 150))
+                    cv2.rectangle(frame, (left, top), (right, bottom), color, thick)
         scale = max_side / max(frame.shape[:2])
         if scale < 1:
             frame = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
